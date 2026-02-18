@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Plant Watering App</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: linear-gradient(180deg, #e8f5e9, #c8e6c9);
+      font-family: "Segoe UI", Arial, sans-serif;
+      display: flex;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .app {
+      background: #ffffff;
+      max-width: 390px;
+      width: 100%;
+      min-height: 90vh;
+      border-radius: 24px;
+      padding: 20px;
+      box-shadow: 0 15px 35px rgba(0,0,0,0.15);
+    }
+
+    h2 { color: #2e7d32; }
+    h3 { color: #388e3c; }
+
+    .status {
+      font-size: 14px;
+      color: #555;
+      margin-top: 6px;
+    }
+
+    .card {
+      background: #f1f8e9;
+      border-radius: 18px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+
+    .button-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    button {
+      flex: 1;
+      padding: 14px;
+      font-size: 16px;
+      border-radius: 14px;
+      border: none;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    #onBtn { background: #43a047; color: white; }
+    #offBtn { background: #e53935; color: white; }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* Active button turns gray */
+    button.active {
+      background: #bdbdbd !important;
+      color: white;
+    }
+
+    /* Status colors */
+    .status-on {
+      color: #2e7d32;
+      font-weight: bold;
+    }
+
+    .status-off {
+      color: #c62828;
+      font-weight: bold;
+    }
+
+    input {
+      width: 100%;
+      margin-top: 6px;
+      padding: 10px;
+      border-radius: 12px;
+      border: 1px solid #c8e6c9;
+    }
+
+    .soil-value {
+      font-size: 36px;
+      font-weight: bold;
+      color: #1b5e20;
+      text-align: center;
+    }
+  </style>
+</head>
+
+<body>
+<div class="app">
+  <h2>🌱 Plant Watering</h2>
+  <p class="status">Status: <strong id="status">Connecting...</strong></p>
+  <p class="status">Control: <strong id="controlStatus">Checking...</strong></p>
+
+  <div class="card">
+    <h3>🔘 Manual Control</h3>
+
+    <div class="button-row">
+      <button id="onBtn" onclick="manualOn()" disabled>Pump ON</button>
+      <button id="offBtn" onclick="manualOff()" disabled>Pump OFF</button>
+    </div>
+
+    <p class="status">
+      Pump Status:
+      <strong id="pumpStatus" class="status-off">OFF</strong>
+    </p>
+  </div>
+
+  <div class="card">
+    <h3>⏰ Scheduled Watering</h3>
+
+    <label>
+      <input type="checkbox" id="scheduleEnable" disabled>
+      Enable Schedule
+    </label>
+
+    <p>Start Time</p>
+    <input type="time" id="startTime" disabled>
+
+    <p>Duration (seconds)</p>
+    <input type="number" id="duration" disabled min="1" value="10">
+
+    <p><strong id="scheduleStatus">Schedule: OFF</strong></p>
+  </div>
+
+  <div class="card">
+    <p style="text-align:center;">🌿 Soil Moisture</p>
+    <div id="soil" class="soil-value">---</div>
+  </div>
+</div>
+
+<script>
+  const clientId = "web_" + Math.random().toString(16).substr(2, 8);
+  let hasControl = false;
+  let manualState = null;
+
+  const client = mqtt.connect(
+    "wss://58212caad356447888c702de7b0cc94f.s1.eu.hivemq.cloud:8884/mqtt",
+    {
+      username: "Esp32",
+      password: "Esp32101",
+      clientId,
+      reconnectPeriod: 2000
+    }
+  );
+
+  client.on("connect", () => {
+    status.innerText = "Connected ✅";
+    client.subscribe("plant/soil");
+    client.subscribe("plant/lock");
+    client.subscribe("plant/pump");   // 👈 cloud is source of truth
+    client.publish("plant/lock", clientId, { retain: true });
+  });
+
+  client.on("message", (topic, message) => {
+    const payload = message.toString();
+
+    if (topic === "plant/soil") {
+      soil.innerText = payload + " %";
+    }
+
+    if (topic === "plant/lock") {
+      payload === clientId ? grantControl() : revokeControl();
+    }
+
+    if (topic === "plant/pump") {
+      updatePumpUI(payload);   // 👈 UI updates ONLY from cloud
+    }
+  });
+
+  function grantControl() {
+    hasControl = true;
+    controlStatus.innerText = "You have control ✅";
+    enableControls(true);
+  }
+
+  function revokeControl() {
+    hasControl = false;
+    controlStatus.innerText = "View-only";
+    enableControls(false);
+  }
+
+  function enableControls(state) {
+    onBtn.disabled = !state;
+    offBtn.disabled = !state;
+    scheduleEnable.disabled = !state;
+    startTime.disabled = !state;
+    duration.disabled = !state;
+  }
+
+  /* Cloud-based indicator */
+  function updatePumpUI(state) {
+    if (state === "ON") {
+      pumpStatus.innerText = "ON";
+      pumpStatus.className = "status-on";
+      onBtn.classList.add("active");
+      offBtn.classList.remove("active");
+    } else if (state === "OFF") {
+      pumpStatus.innerText = "OFF";
+      pumpStatus.className = "status-off";
+      offBtn.classList.add("active");
+      onBtn.classList.remove("active");
+    }
+  }
+
+  function manualOn() {
+    if (hasControl && !scheduleEnable.checked) {
+      manualState = "ON";
+      client.publish("plant/pump", "ON", { retain: true });
+    }
+  }
+
+  function manualOff() {
+    if (hasControl && !scheduleEnable.checked) {
+      manualState = "OFF";
+      client.publish("plant/pump", "OFF", { retain: true });
+    }
+  }
+
+  setInterval(() => {
+    if (!hasControl) return;
+
+    const enabled = scheduleEnable.checked;
+    const start = startTime.value;
+    const dur = parseInt(duration.value, 10);
+    const now = new Date();
+
+    if (enabled && start && dur) {
+      const [h, m] = start.split(":").map(Number);
+      const s = new Date(); s.setHours(h, m, 0, 0);
+      const e = new Date(s.getTime() + dur * 1000);
+
+      if (now >= s && now < e) {
+        client.publish("plant/pump", "ON", { retain: true });
+        scheduleStatus.innerText = "Schedule: WATERING 🌊";
+      } else {
+        client.publish("plant/pump", "OFF", { retain: true });
+        scheduleStatus.innerText = "Schedule: IDLE";
+      }
+    } else {
+      scheduleStatus.innerText = "Schedule: OFF (Manual Active)";
+    }
+  }, 1000);
+</script>
+</body>
+</html>
